@@ -189,9 +189,10 @@ class ReleaseTests(unittest.TestCase):
             r.plan(self.root, REGISTRY)
 
     def test_versions(self):
-        for v in ['v0.0.0','v1.23.456']:
+        for v in ['v0.0.0','v1.23.456','v1.2.3-alpha1','v1.2.3-beta2','v1.2.3-rc10']:
             self.assertEqual(r.version(v),v)
-        for v in ['v01.0.0','1.2.3','v1.2','v1.2.3-rc1','v1.2.3$(id)','v1.2.3\n','v1.2.3/extra']:
+        for v in ['v01.0.0','1.2.3','v1.2','v1.2.3$(id)','v1.2.3\n','v1.2.3/extra','v1.2.3-rc0','v1.2.3-rc01','v1.2.3-rc',
+                  'v1.2.3-RC1','v1.2.3-rc.1','v1.2.3-pre1','v1.2.3+build1','v1.2.3-rc1-rc2','v1.2.3-rc1\n']:
             with self.subTest(v=v), self.assertRaises(r.Error):
                 r.version(v)
 
@@ -368,7 +369,7 @@ class ReleaseTests(unittest.TestCase):
                             return subprocess.CompletedProcess(args, 0, stdout='{"databaseId": 1}', stderr='')
                         return subprocess.CompletedProcess(args, 1, stdout='', stderr='release not found\n')
                     if args[1:3] == ('release','view'):
-                        out=json.dumps({'isDraft':True,'tagName':TAG,'databaseId':123})
+                        out=json.dumps({'isDraft':True,'isPrerelease':False,'tagName':TAG,'databaseId':123})
                     elif args[1]=='api':
                         row=dict(base_asset)
                         if mode=='bad_digest': row['digest']=None

@@ -15,7 +15,7 @@ from pathlib import Path
 
 CATALOG = Path(__file__).with_name('targets.json')
 PLAIN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.+-]*\Z')
-VERSION = re.compile(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z')
+VERSION = re.compile(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)[1-9][0-9]*)?\Z')
 SHA = re.compile(r'[0-9a-f]{40}\Z')
 BUILD = './.github/workflows/build-sgl.yml'
 LIMIT = 2 * 1024**3
@@ -73,8 +73,13 @@ def plain(value):
 
 
 def version(value):
-    require(isinstance(value, str) and VERSION.fullmatch(value), 'expected vMAJOR.MINOR.PATCH')
+    require(isinstance(value, str) and VERSION.fullmatch(value), 'expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-(alpha|beta|rc)N')
     return value
+
+
+def prerelease(tag):
+    """alpha, beta and rc tags are GitHub pre-releases; vMAJOR.MINOR.PATCH is stable."""
+    return '-' in version(tag)
 
 
 def identity(commit, run_id, attempt):
@@ -481,9 +486,9 @@ def publish(repo, tag, commit, tag_object, dist):
     require(probe.returncode != 0 and 'not found' in probe.stderr.lower(), 'a release or draft already exists for this tag (or gh failed)')
     # No --clobber, no overwrite of a previous draft/release. On failure it
     # remains explicitly UNVERIFIED, requiring maintainer recovery.
-    run('gh', 'release', 'create', tag, '--repo', repo, '--verify-tag', '--draft', '--title', f'UNVERIFIED: {tag} (do not publish)', '--notes', f'Built commit: {commit}\nVerify assets before publishing.', *map(str, files))
-    view = json.loads(run('gh', 'release', 'view', tag, '--repo', repo, '--json', 'databaseId,isDraft,tagName', capture_output=True, text=True).stdout)
-    require(view['isDraft'] and view['tagName'] == tag and type(view['databaseId']) is int, 'not the expected draft')
+    run('gh', 'release', 'create', tag, '--repo', repo, '--verify-tag', '--draft', *(['--prerelease'] if prerelease(tag) else []), '--title', f'UNVERIFIED: {tag} (do not publish)', '--notes', f'Built commit: {commit}\nVerify assets before publishing.', *map(str, files))
+    view = json.loads(run('gh', 'release', 'view', tag, '--repo', repo, '--json', 'databaseId,isDraft,isPrerelease,tagName', capture_output=True, text=True).stdout)
+    require(view['isDraft'] and view['isPrerelease'] is prerelease(tag) and view['tagName'] == tag and type(view['databaseId']) is int, 'not the expected draft')
     endpoint = f'repos/{repo}/releases/{view["databaseId"]}/assets?per_page=100'
     pages = json.loads(run('gh', 'api', '--paginate', '--slurp', endpoint, capture_output=True, text=True).stdout)
     verify_remote(expected, [asset for page in pages for asset in page])
