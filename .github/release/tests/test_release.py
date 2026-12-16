@@ -326,13 +326,13 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(r.Error, 'contract mismatch'):
             r.verify_bundle(asset, self.t)
 
-    def test_annotated_and_lightweight_tag(self):
+    def test_remote_tag_must_be_annotated(self):
         ref='refs/tags/'+TAG
-        for result in [f'{"a"*40}\t{ref}\n',f'{"b"*40}\t{ref}\n{"a"*40}\t{ref}^{{}}\n']:
+        with patch.object(r,'run',return_value=subprocess.CompletedProcess([],0,stdout=f'{"b"*40}\t{ref}\n{"a"*40}\t{ref}^{{}}\n')):
+            self.assertEqual(r.remote_tag(TAG),('b'*40,'a'*40))
+        for result, error in [(f'{"a"*40}\t{ref}\n','lightweight tag'),('','missing')]:
             with patch.object(r,'run',return_value=subprocess.CompletedProcess([],0,stdout=result)):
-                self.assertEqual(r.tag_commit(TAG),'a'*40)
-        with patch.object(r,'run',return_value=subprocess.CompletedProcess([],0,stdout='')):
-            with self.assertRaisesRegex(r.Error,'missing'): r.tag_commit(TAG)
+                with self.subTest(error=error), self.assertRaisesRegex(r.Error,error): r.remote_tag(TAG)
 
     def test_remote_digests(self):
         expected={'a':(1,'sha256:abc','uploaded')}
@@ -341,20 +341,23 @@ class ReleaseTests(unittest.TestCase):
         for remote in [[],[valid,valid],[{**valid,'digest':None}],[{**valid,'size':2}],[{**valid,'state':'starter'}]]:
             with self.subTest(remote=remote), self.assertRaises(r.Error): r.verify_remote(expected,remote)
 
-    def test_publish_gate_and_tag_race(self):
+    def test_publish_gate_and_tag_check(self):
         d=self.root/'dist'; d.mkdir(); (d/'asset').write_bytes(b'asset')
         with patch.dict(os.environ,{'GITHUB_EVENT_NAME':'workflow_dispatch','GITHUB_REF':'refs/heads/main'}), patch.object(r,'run') as command:
-            with self.assertRaisesRegex(r.Error,'tag event'): r.publish('space-grade-linux/meta-sgl',TAG,'a'*40,d)
+            with self.assertRaisesRegex(r.Error,'tag event'): r.publish('space-grade-linux/meta-sgl',TAG,'a'*40,'c'*40,d)
             command.assert_not_called()
-        with patch.dict(os.environ,{'GITHUB_EVENT_NAME':'push','GITHUB_REF':'refs/tags/'+TAG}), patch.object(r,'tag_commit',return_value='b'*40), patch.object(r,'run') as command:
-            with self.assertRaisesRegex(r.Error,'tag changed'): r.publish('space-grade-linux/meta-sgl',TAG,'a'*40,d)
-            command.assert_not_called()
+        # The tag check of prepare, run again first: another object, or no longer authorized.
+        for result in [('d'*40,'alice'), r.Error('the tag signature does not verify with the keys of any release signer')]:
+            with patch.dict(os.environ,{'GITHUB_EVENT_NAME':'push','GITHUB_REF':'refs/tags/'+TAG}), patch.object(r,'check_tag',side_effect=[result]) as check, patch.object(r,'run') as command:
+                with self.subTest(result=result), self.assertRaisesRegex(r.Error,'tag changed|any release signer'): r.publish('space-grade-linux/meta-sgl',TAG,'a'*40,'c'*40,d)
+                check.assert_called_once_with('space-grade-linux/meta-sgl',TAG,'a'*40)
+                command.assert_not_called()
 
     def test_publish_success_and_failures(self):
         d=self.root/'dist'; d.mkdir(); asset=d/'asset'; asset.write_bytes(b'asset')
-        repo='space-grade-linux/meta-sgl'; sha='a'*40
+        repo='space-grade-linux/meta-sgl'; sha='a'*40; obj='c'*40
         base_asset={'name':'asset','size':asset.stat().st_size,'digest':'sha256:'+r.digest(asset),'state':'uploaded'}
-        for mode in ('success','bad_digest','moved_tag','existing_draft'):
+        for mode in ('success','bad_digest','moved_tag','unauthorized','existing_draft'):
             with self.subTest(mode=mode):
                 calls=[]
                 def fake_run(*args, **kwargs):
@@ -372,13 +375,15 @@ class ReleaseTests(unittest.TestCase):
                         out=json.dumps([[row]])
                     else: out=''
                     return subprocess.CompletedProcess(args,0,stdout=out)
-                with patch.dict(os.environ,{'GITHUB_EVENT_NAME':'push','GITHUB_REF':'refs/tags/'+TAG}), patch.object(r,'tag_commit',side_effect=[sha, 'b'*40 if mode=='moved_tag' else sha]), patch.object(r,'run',side_effect=fake_run):
+                with patch.dict(os.environ,{'GITHUB_EVENT_NAME':'push','GITHUB_REF':'refs/tags/'+TAG}), patch.object(r,'check_tag',side_effect=[(obj,'alice'), {'moved_tag':('d'*40,'alice'),'unauthorized':r.Error('not a release signer')}.get(mode,(obj,'alice'))]) as check, patch.object(r,'run',side_effect=fake_run):
                     if mode=='success':
-                        r.publish(repo,TAG,sha,d)
-                        self.assertEqual(calls[-1][1:3],('release','edit'))
+                        r.publish(repo,TAG,sha,obj,d)
+                        # The draft whose assets were verified, by its ID, not a draft found by tag name.
+                        self.assertEqual(calls[-1],('gh','api','-X','PATCH',f'repos/{repo}/releases/123','-f','name='+TAG))
                     else:
-                        with self.assertRaises(r.Error): r.publish(repo,TAG,sha,d)
-                        self.assertFalse(any(c[1:3]==('release','edit') for c in calls))
+                        with self.assertRaises(r.Error): r.publish(repo,TAG,sha,obj,d)
+                        self.assertFalse(any('PATCH' in c or c[1:3]==('release','edit') for c in calls))
+                    self.assertEqual(check.call_count, 1 if mode in ('existing_draft','bad_digest') else 2)
                     create = [c for c in calls if c[1:3] == ('release', 'create')]
                     if mode == 'existing_draft':
                         self.assertEqual(create, [])
